@@ -1,4 +1,4 @@
-# Sillage
+# Sillage (Via)
 
 Prototype mobile Expo / React Native d’un guide audio géolocalisé, pensé pour une
 écoute mains libres.
@@ -62,3 +62,10 @@ Expo / React Native fournit un socle iOS et Android commun. La génération se f
 Le prototype demande explicitement le consentement avant d’envoyer une position approximative au backend. Celui-ci interroge Wikipédia, puis éventuellement OpenAI avec les extraits — pas la position. Il conserve uniquement le contenu partagé et ses sources ; ni enregistrement vocal ni historique nominatif des trajets ne sont requis.
 
 Le business model proposé, avec hypothèses tarifaires à tester, est détaillé dans [BUSINESS_MODEL.md](./BUSINESS_MODEL.md).
+
+All Rights Reserved.
+
+No permission is granted to use, copy, modify, merge, publish, distribute,
+sublicense, or sell copies of this software without explicit written
+permission from the copyright holder.
+
