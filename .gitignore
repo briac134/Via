@@ -2,10 +2,15 @@
 
 # dependencies
 node_modules/
+__pycache__/
+*.py[cod]
+.env
 credentials.json
 *.apk
 backend/.env.local
 backend/*.sqlite3
+backend/*.db
+backend/*.db-*
 backend/*.sqlite3-*
 
 # Expo

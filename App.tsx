@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { StatusBar } from 'expo-status-bar';
+import Constants from 'expo-constants';
 import * as Location from 'expo-location';
 import * as Speech from 'expo-speech';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -19,7 +20,14 @@ const themes = ['Préhistoire', 'Petite histoire', 'Architecture', 'Récits éto
 const preferencesStorageKey = 'sillage.preferences.v1';
 const settingsStorageKey = 'sillage.settings.v1';
 const progressStorageKey = 'sillage.progress.v1';
-const defaultApiBaseUrl = 'http://10.2.174.102:8787';
+const configuredApiBaseUrl =
+  typeof Constants.expoConfig?.extra?.apiBaseUrl === 'string'
+    ? Constants.expoConfig.extra.apiBaseUrl
+    : '';
+const configuredApiToken =
+  typeof Constants.expoConfig?.extra?.apiToken === 'string'
+    ? Constants.expoConfig.extra.apiToken
+    : '';
 const visitRadiusMeters = 300;
 const repeatVisitCooldownMs = 30 * 60 * 1000;
 const sourceUrl = 'https://whc.unesco.org/fr/list/770/';
@@ -152,8 +160,8 @@ export default function App() {
   const [availableVoices, setAvailableVoices] = useState<Speech.Voice[]>([]);
   const [autoPlayEnabled, setAutoPlayEnabled] = useState(false);
   const [proximityTrackingEnabled, setProximityTrackingEnabled] = useState(false);
-  const [apiBaseUrl, setApiBaseUrl] = useState(defaultApiBaseUrl);
-  const [apiToken, setApiToken] = useState('');
+  const [apiBaseUrl, setApiBaseUrl] = useState(configuredApiBaseUrl);
+  const [apiToken, setApiToken] = useState(configuredApiToken);
   const [serverLocationConsent, setServerLocationConsent] = useState(false);
   const [serverHealthMessage, setServerHealthMessage] = useState('');
   const [serverHealthLoading, setServerHealthLoading] = useState(false);
@@ -1044,7 +1052,7 @@ export default function App() {
               <Text style={styles.cardEyebrow}>SERVEUR DE TEST · RÉSEAU LOCAL</Text>
               <Text style={styles.settingDescription}>
                 Le téléphone et l’ordinateur doivent être sur le même Wi-Fi. Le serveur doit
-                rester lancé sur l’ordinateur.
+                rester lancé sur l’ordinateur. Les valeurs saisies sont conservées sur cet appareil.
               </Text>
               <Text style={styles.inputLabel}>Adresse API</Text>
               <TextInput

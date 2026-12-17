@@ -19,21 +19,62 @@ npm run build:apk
 
 Le build local nécessite le JDK et l’Android SDK. Si Gradle ne trouve pas le SDK, définir `ANDROID_HOME` et `ANDROID_SDK_ROOT` vers son dossier ; sur la machine de développement actuelle, il se trouve dans `/opt/homebrew/share/android-commandlinetools`. Le profil de prévisualisation autorise HTTP pour joindre le serveur local sur le Wi-Fi ; cette configuration n’est pas adaptée à une publication. L’APK est signé avec le keystore de débogage généré par Expo et n’est pas destiné au Play Store.
 
-## Tester sur un téléphone Android
+## Tester sur un téléphone Android (réseau local)
 
-1. Connecter le téléphone et l’ordinateur au même réseau Wi-Fi.
-2. Démarrer l’API sur l’ordinateur :
+Pour appliquer `via-local-testing.patch` à une copie propre du dépôt, lancer depuis la racine
+(Windows PowerShell ou Linux) :
 
-   ```sh
-   npm run server
-   ```
+```sh
+git apply --check via-local-testing.patch
+git apply via-local-testing.patch
+npm install
+```
 
-3. Installer l’APK de test sur le téléphone. Dans Réglages, vérifier l’adresse du serveur, puis toucher **Tester la connexion**.
-4. Activer **Recherche de récits**, revenir à Écouter et toucher **Trouver un récit ici**. La permission de localisation est demandée au premier usage.
+1. Mettre le téléphone et l’ordinateur sur le même Wi-Fi. Copier `backend/.env.example` vers
+   `backend/.env` si un jeton ou OpenAI est nécessaire. La clé OpenAI reste uniquement sur le PC.
+2. Lancer l’API depuis `backend/` : `python server.py` sous Windows ou `python3 server.py`
+   sous Linux. Le serveur écoute sur `0.0.0.0:8787` et affiche les adresses LAN détectées.
+   Le port par défaut est `8787`; `SILLAGE_HOST` et `SILLAGE_PORT` peuvent le modifier.
+3. Autoriser les connexions entrantes TCP sur le port `8787` dans le pare-feu Windows (réseau
+   privé) ou Linux. Ne pas exposer ce serveur de développement à Internet.
+4. Dans Réglages de l’application, renseigner `http://<IP-LAN-du-PC>:8787` et, si configuré,
+   le jeton du serveur, puis toucher **Tester la connexion**. Autoriser **Recherche de récits**
+   et demander un récit pour tester le POST. Les réglages sont conservés sur l’appareil.
 
-L’adresse par défaut correspond au réseau utilisé pendant le prototype ; si elle change, la modifier dans Réglages (format `http://adresse-lan:8787`). Garder l’ordinateur allumé et l’application ouverte. Tester à l’arrêt ou comme passager : CarPlay, Android Auto et le suivi en arrière-plan ne sont pas intégrés.
+Construire un APK local (JDK et Android SDK requis ; HTTP local activé pour cette compilation) :
 
-Pour activer les brouillons IA, copier `backend/.env.example` vers `backend/.env.local`, puis y configurer `OPENAI_API_KEY`, `OPENAI_MODEL` et `SILLAGE_API_TOKEN`. La clé reste sur l’ordinateur. Saisir le même jeton dans les réglages de l’application. Sans clé, l’API renvoie un extrait Wikipédia clairement identifié. Les récits générés par IA sont des brouillons expérimentaux, pas des contenus vérifiés sans hallucination.
+Linux/macOS:
+
+```sh
+SILLAGE_ALLOW_LOCAL_HTTP=1 npx expo run:android --variant release
+```
+
+Windows PowerShell:
+
+```powershell
+$env:SILLAGE_ALLOW_LOCAL_HTTP = "1"
+npx expo run:android --variant release
+```
+
+Pour préconfigurer l’URL dans le binaire, définir `EXPO_PUBLIC_API_URL` (ou `VIA_API_URL`)
+avant la compilation. Le jeton mobile peut être préconfiguré par `EXPO_PUBLIC_API_TOKEN` (ou
+`VIA_API_TOKEN`), mais une valeur embarquée dans un APK n’est pas secrète : saisir le jeton dans
+Réglages est préférable. Ces valeurs sont également modifiables en cours d’exécution; l’URL et
+le jeton se nomment **Adresse API** et **Jeton local (si configuré sur le serveur)**.
+
+Alternative EAS : sur un poste configuré avec EAS et ses identifiants Android, définir
+`SILLAGE_ALLOW_LOCAL_HTTP=1` et éventuellement `EXPO_PUBLIC_API_URL`, puis lancer
+`npx eas-cli build --profile preview --platform android`. Sous PowerShell, définir les variables
+avec `$env:SILLAGE_ALLOW_LOCAL_HTTP = "1"` et `$env:EXPO_PUBLIC_API_URL = "http://<IP-LAN-du-PC>:8787"`;
+sous Linux, préfixer la commande par `SILLAGE_ALLOW_LOCAL_HTTP=1 EXPO_PUBLIC_API_URL=http://<IP-LAN-du-PC>:8787`.
+Le profil `preview` produit un APK installable. Garder l’ordinateur allumé et l’application
+ouverte pendant les tests; essayer à l’arrêt ou comme passager, car CarPlay, Android Auto et le
+suivi en arrière-plan ne sont pas intégrés.
+
+Le backend fonctionne en mode sources sans clé IA. Pour activer les brouillons IA, configurer
+`OPENAI_API_KEY`, `OPENAI_MODEL` et `SILLAGE_API_TOKEN` dans `backend/.env`. Le même jeton doit
+être saisi dans les réglages de l’application. Les récits IA sont des brouillons expérimentaux,
+pas des contenus vérifiés sans hallucination; voir [backend/README.md](./backend/README.md).
 
 ## Fonctionnalités du prototype
 

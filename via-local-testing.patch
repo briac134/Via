@@ -1,0 +1,702 @@
+diff --git a/.gitignore b/.gitignore
+index be47403..6f8cf3e 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -2,10 +2,15 @@
+ 
+ # dependencies
+ node_modules/
++__pycache__/
++*.py[cod]
++.env
+ credentials.json
+ *.apk
+ backend/.env.local
+ backend/*.sqlite3
++backend/*.db
++backend/*.db-*
+ backend/*.sqlite3-*
+ 
+ # Expo
+diff --git a/App.tsx b/App.tsx
+index 9c38a67..483c80c 100644
+--- a/App.tsx
++++ b/App.tsx
+@@ -1,5 +1,6 @@
+ import AsyncStorage from '@react-native-async-storage/async-storage';
+ import { StatusBar } from 'expo-status-bar';
++import Constants from 'expo-constants';
+ import * as Location from 'expo-location';
+ import * as Speech from 'expo-speech';
+ import { useEffect, useMemo, useRef, useState } from 'react';
+@@ -19,7 +20,14 @@ const themes = ['Préhistoire', 'Petite histoire', 'Architecture', 'Récits éto
+ const preferencesStorageKey = 'sillage.preferences.v1';
+ const settingsStorageKey = 'sillage.settings.v1';
+ const progressStorageKey = 'sillage.progress.v1';
+-const defaultApiBaseUrl = 'http://10.2.174.102:8787';
++const configuredApiBaseUrl =
++  typeof Constants.expoConfig?.extra?.apiBaseUrl === 'string'
++    ? Constants.expoConfig.extra.apiBaseUrl
++    : '';
++const configuredApiToken =
++  typeof Constants.expoConfig?.extra?.apiToken === 'string'
++    ? Constants.expoConfig.extra.apiToken
++    : '';
+ const visitRadiusMeters = 300;
+ const repeatVisitCooldownMs = 30 * 60 * 1000;
+ const sourceUrl = 'https://whc.unesco.org/fr/list/770/';
+@@ -152,8 +160,8 @@ export default function App() {
+   const [availableVoices, setAvailableVoices] = useState<Speech.Voice[]>([]);
+   const [autoPlayEnabled, setAutoPlayEnabled] = useState(false);
+   const [proximityTrackingEnabled, setProximityTrackingEnabled] = useState(false);
+-  const [apiBaseUrl, setApiBaseUrl] = useState(defaultApiBaseUrl);
+-  const [apiToken, setApiToken] = useState('');
++  const [apiBaseUrl, setApiBaseUrl] = useState(configuredApiBaseUrl);
++  const [apiToken, setApiToken] = useState(configuredApiToken);
+   const [serverLocationConsent, setServerLocationConsent] = useState(false);
+   const [serverHealthMessage, setServerHealthMessage] = useState('');
+   const [serverHealthLoading, setServerHealthLoading] = useState(false);
+@@ -1044,7 +1052,7 @@ export default function App() {
+               <Text style={styles.cardEyebrow}>SERVEUR DE TEST · RÉSEAU LOCAL</Text>
+               <Text style={styles.settingDescription}>
+                 Le téléphone et l’ordinateur doivent être sur le même Wi-Fi. Le serveur doit
+-                rester lancé sur l’ordinateur.
++                rester lancé sur l’ordinateur. Les valeurs saisies sont conservées sur cet appareil.
+               </Text>
+               <Text style={styles.inputLabel}>Adresse API</Text>
+               <TextInput
+diff --git a/README.md b/README.md
+index e68633d..471e008 100644
+--- a/README.md
++++ b/README.md
+@@ -19,21 +19,62 @@ npm run build:apk
+ 
+ Le build local nécessite le JDK et l’Android SDK. Si Gradle ne trouve pas le SDK, définir `ANDROID_HOME` et `ANDROID_SDK_ROOT` vers son dossier ; sur la machine de développement actuelle, il se trouve dans `/opt/homebrew/share/android-commandlinetools`. Le profil de prévisualisation autorise HTTP pour joindre le serveur local sur le Wi-Fi ; cette configuration n’est pas adaptée à une publication. L’APK est signé avec le keystore de débogage généré par Expo et n’est pas destiné au Play Store.
+ 
+-## Tester sur un téléphone Android
++## Tester sur un téléphone Android (réseau local)
+ 
+-1. Connecter le téléphone et l’ordinateur au même réseau Wi-Fi.
+-2. Démarrer l’API sur l’ordinateur :
++Pour appliquer `via-local-testing.patch` à une copie propre du dépôt, lancer depuis la racine
++(Windows PowerShell ou Linux) :
+ 
+-   ```sh
+-   npm run server
+-   ```
++```sh
++git apply --check via-local-testing.patch
++git apply via-local-testing.patch
++npm install
++```
++
++1. Mettre le téléphone et l’ordinateur sur le même Wi-Fi. Copier `backend/.env.example` vers
++   `backend/.env` si un jeton ou OpenAI est nécessaire. La clé OpenAI reste uniquement sur le PC.
++2. Lancer l’API depuis `backend/` : `python server.py` sous Windows ou `python3 server.py`
++   sous Linux. Le serveur écoute sur `0.0.0.0:8787` et affiche les adresses LAN détectées.
++   Le port par défaut est `8787`; `SILLAGE_HOST` et `SILLAGE_PORT` peuvent le modifier.
++3. Autoriser les connexions entrantes TCP sur le port `8787` dans le pare-feu Windows (réseau
++   privé) ou Linux. Ne pas exposer ce serveur de développement à Internet.
++4. Dans Réglages de l’application, renseigner `http://<IP-LAN-du-PC>:8787` et, si configuré,
++   le jeton du serveur, puis toucher **Tester la connexion**. Autoriser **Recherche de récits**
++   et demander un récit pour tester le POST. Les réglages sont conservés sur l’appareil.
++
++Construire un APK local (JDK et Android SDK requis ; HTTP local activé pour cette compilation) :
+ 
+-3. Installer l’APK de test sur le téléphone. Dans Réglages, vérifier l’adresse du serveur, puis toucher **Tester la connexion**.
+-4. Activer **Recherche de récits**, revenir à Écouter et toucher **Trouver un récit ici**. La permission de localisation est demandée au premier usage.
++Linux/macOS:
+ 
+-L’adresse par défaut correspond au réseau utilisé pendant le prototype ; si elle change, la modifier dans Réglages (format `http://adresse-lan:8787`). Garder l’ordinateur allumé et l’application ouverte. Tester à l’arrêt ou comme passager : CarPlay, Android Auto et le suivi en arrière-plan ne sont pas intégrés.
++```sh
++SILLAGE_ALLOW_LOCAL_HTTP=1 npx expo run:android --variant release
++```
++
++Windows PowerShell:
++
++```powershell
++$env:SILLAGE_ALLOW_LOCAL_HTTP = "1"
++npx expo run:android --variant release
++```
+ 
+-Pour activer les brouillons IA, copier `backend/.env.example` vers `backend/.env.local`, puis y configurer `OPENAI_API_KEY`, `OPENAI_MODEL` et `SILLAGE_API_TOKEN`. La clé reste sur l’ordinateur. Saisir le même jeton dans les réglages de l’application. Sans clé, l’API renvoie un extrait Wikipédia clairement identifié. Les récits générés par IA sont des brouillons expérimentaux, pas des contenus vérifiés sans hallucination.
++Pour préconfigurer l’URL dans le binaire, définir `EXPO_PUBLIC_API_URL` (ou `VIA_API_URL`)
++avant la compilation. Le jeton mobile peut être préconfiguré par `EXPO_PUBLIC_API_TOKEN` (ou
++`VIA_API_TOKEN`), mais une valeur embarquée dans un APK n’est pas secrète : saisir le jeton dans
++Réglages est préférable. Ces valeurs sont également modifiables en cours d’exécution; l’URL et
++le jeton se nomment **Adresse API** et **Jeton local (si configuré sur le serveur)**.
++
++Alternative EAS : sur un poste configuré avec EAS et ses identifiants Android, définir
++`SILLAGE_ALLOW_LOCAL_HTTP=1` et éventuellement `EXPO_PUBLIC_API_URL`, puis lancer
++`npx eas-cli build --profile preview --platform android`. Sous PowerShell, définir les variables
++avec `$env:SILLAGE_ALLOW_LOCAL_HTTP = "1"` et `$env:EXPO_PUBLIC_API_URL = "http://<IP-LAN-du-PC>:8787"`;
++sous Linux, préfixer la commande par `SILLAGE_ALLOW_LOCAL_HTTP=1 EXPO_PUBLIC_API_URL=http://<IP-LAN-du-PC>:8787`.
++Le profil `preview` produit un APK installable. Garder l’ordinateur allumé et l’application
++ouverte pendant les tests; essayer à l’arrêt ou comme passager, car CarPlay, Android Auto et le
++suivi en arrière-plan ne sont pas intégrés.
++
++Le backend fonctionne en mode sources sans clé IA. Pour activer les brouillons IA, configurer
++`OPENAI_API_KEY`, `OPENAI_MODEL` et `SILLAGE_API_TOKEN` dans `backend/.env`. Le même jeton doit
++être saisi dans les réglages de l’application. Les récits IA sont des brouillons expérimentaux,
++pas des contenus vérifiés sans hallucination; voir [backend/README.md](./backend/README.md).
+ 
+ ## Fonctionnalités du prototype
+ 
+diff --git a/app.config.js b/app.config.js
+index 7f5e4bf..a992162 100644
+--- a/app.config.js
++++ b/app.config.js
+@@ -1,13 +1,26 @@
+ const { withAndroidManifest } = require('@expo/config-plugins');
+ 
+ module.exports = ({ config }) => {
+-  if (process.env.SILLAGE_ALLOW_LOCAL_HTTP !== '1') return config;
++  const apiBaseUrl = process.env.EXPO_PUBLIC_API_URL || process.env.VIA_API_URL || '';
++  const apiToken = process.env.EXPO_PUBLIC_API_TOKEN || process.env.VIA_API_TOKEN || '';
+ 
+-  return withAndroidManifest(config, (modConfig) => {
++  const configured = {
++    ...config,
++    extra: {
++      ...config.extra,
++      apiBaseUrl,
++      apiToken,
++    },
++  };
++
++  if (process.env.SILLAGE_ALLOW_LOCAL_HTTP !== '1') return configured;
++
++  return withAndroidManifest(configured, (modConfig) => {
+     const application = modConfig.modResults.manifest.application?.[0];
+     if (!application) {
+       throw new Error('Could not find the Android application manifest entry.');
+     }
++    // HTTP is enabled only for explicitly opted-in local/preview builds.
+     application.$['android:usesCleartextTraffic'] = 'true';
+     return modConfig;
+   });
+diff --git a/backend/.env.example b/backend/.env.example
+index 7cf9cfc..67abfae 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -1,9 +1,10 @@
+-# Copy this file to .env.local. Never put OPENAI_API_KEY in the mobile app.
++# Copy this file to .env. Never put OPENAI_API_KEY in the mobile app.
+ # Without OPENAI_API_KEY, the API serves the nearest Wikipedia introduction.
+ OPENAI_API_KEY=
+ # Required with OPENAI_API_KEY. Choose a model enabled for your API project.
+ OPENAI_MODEL=
+-# Recommended on any shared network; enter the same value in the app settings.
++# Optional for source-only LAN testing; required if OpenAI generation is enabled.
+ SILLAGE_API_TOKEN=
+ SILLAGE_HOST=0.0.0.0
+ SILLAGE_PORT=8787
++# Optional: SILLAGE_CACHE_DB=./sillage-cache.sqlite3
+diff --git a/backend/README.md b/backend/README.md
+index 0e99f7a..72e2636 100644
+--- a/backend/README.md
++++ b/backend/README.md
+@@ -5,37 +5,43 @@ SQLite cache. It uses no ChatGPT OAuth and has no API key in the mobile client.
+ 
+ ## Run on a trusted local network
+ 
+-1. Make sure the phone and computer are connected to the same trusted Wi-Fi.
+-2. Start the server from the project root:
++1. Put the phone and computer on the same trusted Wi-Fi.
++2. Optionally copy `.env.example` to `.env` in this directory and set `SILLAGE_API_TOKEN`.
++   The API key and model are optional; set `OPENAI_API_KEY` and `OPENAI_MODEL` only to enable
++   unreviewed AI draft generation. Never put the OpenAI key in the app.
++3. Start the API from this directory:
+ 
+    ```sh
+-   npm run server
++   python server.py
+    ```
+ 
+-3. Configure the app with `http://<computer-LAN-IP>:8787` in Settings. The initial prototype
+-   default is the LAN address used during setup; edit it if the address changes.
+-4. In the app, enable **Recherche de récits** and explicitly request a nearby story.
++   Linux may use `python3 server.py`. The server binds to `0.0.0.0`, listens on port `8787`
++   by default, and prints detected LAN addresses. Set `SILLAGE_HOST` or `SILLAGE_PORT` to
++   override those defaults.
++4. In the app Settings, enter `http://<computer-LAN-IP>:8787`, the same API token if set,
++   and tap **Tester la connexion**. Then enable **Recherche de récits** and explicitly
++   request a nearby story.
+ 
+-The server binds to `0.0.0.0` so a phone can reach it. It is an unauthenticated, local-network
+-development service when `SILLAGE_API_TOKEN` is blank; do not use it on public Wi-Fi or expose
+-port 8787 to the internet. If an OpenAI API key is configured, a token is mandatory at startup.
++On Windows, allow Python through Windows Defender Firewall on **Private networks**, or add an
++inbound TCP rule for port 8787. On Linux, allow TCP port 8787 in the host firewall. Do not
++expose this development service to public Wi-Fi or the internet. With a blank token, anyone on
++the local network can use the service; use a token on shared networks.
+ 
+ ## Sources and generation
+ 
+ - Nearby article introductions are retrieved from the French or English Wikipedia API.
+ - Without an OpenAI key, the API returns a clearly labelled source excerpt and caches it.
+-- With `OPENAI_API_KEY`, `OPENAI_MODEL`, and `SILLAGE_API_TOKEN` set in `backend/.env.local`,
+-  the API uses the OpenAI Responses API to create an **unreviewed draft** constrained to those
+-  extracts. This is not a zero-hallucination guarantee or an editorial publication pipeline.
++- With `OPENAI_API_KEY`, `OPENAI_MODEL`, and `SILLAGE_API_TOKEN` set in `.env`, the API uses
++  the OpenAI Responses API to create an **unreviewed draft** constrained to those extracts.
++  This is not a zero-hallucination guarantee or an editorial publication pipeline.
+ - Text and source links are cached in SQLite for 30 days by a 3-decimal rounded location cell,
+   language, theme, duration, and provider mode. Exact coordinates and user identity are not
+   stored. The app rounds coordinates before sending; requests are made only after explicit
+   consent.
+-- API requests are not logged with their bodies. Wikimedia and OpenAI are external processors
+-  for the respective requests; users must be told before enabling server search.
++- API request bodies are not logged. Wikimedia and OpenAI are external processors for the
++  respective requests; users must be told before enabling server search.
+ 
+-Copy `.env.example` to `.env.local` before adding local configuration. `.env.local` and the
+-SQLite cache are ignored by Git.
++The `.env` file and SQLite cache are ignored by Git.
+ 
+ ## Endpoints
+ 
+diff --git a/backend/__pycache__/server.cpython-315.pyc b/backend/__pycache__/server.cpython-315.pyc
+deleted file mode 100644
+index 2c94c859641af3f50fc128eb6cb6c31779bbec61..0000000000000000000000000000000000000000
+GIT binary patch
+literal 0
+HcmV?d00001
+
+literal 29602
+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
+XbWA4}4QuWg`G0Z{Hnv8^+Tni!^o3qP
+
+diff --git a/backend/server.py b/backend/server.py
+index 7fb276b..f7c71d7 100644
+--- a/backend/server.py
++++ b/backend/server.py
+@@ -1,7 +1,9 @@
+ #!/usr/bin/env python3
+ import hashlib
+ import json
++import math
+ import os
++import socket
+ import secrets
+ import sqlite3
+ import ssl
+@@ -40,17 +42,16 @@ class ApiError(Exception):
+ 
+ 
+ def load_local_environment() -> None:
+-    env_file = BACKEND_DIR / ".env.local"
+-    if not env_file.exists():
+-        return
+-
+-    for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+-        line = raw_line.strip()
+-        if not line or line.startswith("#") or "=" not in line:
++    # Explicit process environment wins; .env.local overrides the shared .env template.
++    for env_file in (BACKEND_DIR / ".env.local", BACKEND_DIR / ".env"):
++        if not env_file.exists():
+             continue
+-        name, value = line.split("=", 1)
+-        value = value.strip().strip("\"'")
+-        os.environ.setdefault(name.strip(), value)
++        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
++            line = raw_line.strip()
++            if not line or line.startswith("#") or "=" not in line:
++                continue
++            name, value = line.split("=", 1)
++            os.environ.setdefault(name.strip(), value.strip().strip("\"'"))
+ 
+ 
+ load_local_environment()
+@@ -120,9 +121,11 @@ def validate_request(value: object) -> tuple[float, float, str, int, str]:
+     if (
+         isinstance(latitude, bool)
+         or not isinstance(latitude, (int, float))
++        or not math.isfinite(latitude)
+         or not -90 <= latitude <= 90
+         or isinstance(longitude, bool)
+         or not isinstance(longitude, (int, float))
++        or not math.isfinite(longitude)
+         or not -180 <= longitude <= 180
+     ):
+         raise ApiError(400, "invalid_location", "Valid latitude and longitude are required.")
+@@ -414,8 +417,8 @@ class SillageRequestHandler(BaseHTTPRequestHandler):
+             latitude, longitude, theme, duration, language = validate_request(payload)
+             story = create_story(latitude, longitude, theme, duration, language)
+             self.send_json(200, story)
+-        except json.JSONDecodeError:
+-            self.send_json(400, {"error": "invalid_json", "message": "Request body must be valid JSON."})
++        except (json.JSONDecodeError, UnicodeDecodeError):
++            self.send_json(400, {"error": "invalid_json", "message": "Request body must be valid UTF-8 JSON."})
+         except ApiError as error:
+             self.send_json(error.status, {"error": error.code, "message": error.message})
+         except (HTTPError, URLError, TimeoutError):
+@@ -449,13 +452,41 @@ class SillageRequestHandler(BaseHTTPRequestHandler):
+         print(f"{self.command} {self.path} status={self.last_status}")
+ 
+ 
++def lan_ipv4_addresses() -> list[str]:
++    addresses: set[str] = set()
++    try:
++        for result in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
++            address = result[4][0]
++            if not address.startswith("127."):
++                addresses.add(address)
++    except OSError:
++        pass
++    # A UDP connect discovers the interface selected for the default route without sending data.
++    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
++    try:
++        probe.connect(("192.0.2.1", 9))
++        address = probe.getsockname()[0]
++        if not address.startswith("127."):
++            addresses.add(address)
++    except OSError:
++        pass
++    finally:
++        probe.close()
++    return sorted(addresses)
++
++
+ def main() -> None:
+     server = ThreadingHTTPServer((HOST, PORT), SillageRequestHandler)
+     generation_status = f"enabled ({OPENAI_MODEL})" if OPENAI_API_KEY else "disabled (source-summary mode)"
+     auth_status = "token required" if API_TOKEN else "no API token; trusted LAN only"
+-    print(f"Sillage API listening on {HOST}:{PORT}")
+-    print(f"Generation: {generation_status}; authentication: {auth_status}")
+-    print(f"Shared story cache: {DATABASE_PATH}")
++    print(f"Sillage API listening on {HOST}:{PORT}", flush=True)
++    addresses = lan_ipv4_addresses()
++    for address in addresses:
++        print(f"LAN address: http://{address}:{PORT}", flush=True)
++    if not addresses:
++        print("LAN address: none detected; check the computer's network connection.", flush=True)
++    print(f"Generation: {generation_status}; authentication: {auth_status}", flush=True)
++    print(f"Shared story cache: {DATABASE_PATH}", flush=True)
+     try:
+         server.serve_forever()
+     except KeyboardInterrupt:
+diff --git a/package-lock.json b/package-lock.json
+index be44dbc..225f1bf 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -10,6 +10,7 @@
+       "dependencies": {
+         "@react-native-async-storage/async-storage": "2.2.0",
+         "expo": "~58.1.1",
++        "expo-constants": "~58.0.16",
+         "expo-location": "~58.0.24",
+         "expo-speech": "~58.0.4",
+         "expo-status-bar": "~58.0.5",
+diff --git a/package.json b/package.json
+index dfac0a7..09effd0 100644
+--- a/package.json
++++ b/package.json
+@@ -5,6 +5,7 @@
+   "dependencies": {
+     "@react-native-async-storage/async-storage": "2.2.0",
+     "expo": "~58.1.1",
++    "expo-constants": "~58.0.16",
+     "expo-location": "~58.0.24",
+     "expo-speech": "~58.0.4",
+     "expo-status-bar": "~58.0.5",
+@@ -22,7 +23,7 @@
+     "android": "expo run:android",
+     "ios": "expo run:ios",
+     "web": "expo start --web",
+-    "server": "python3 backend/server.py",
++    "server": "python backend/server.py",
+     "build:apk": "SILLAGE_ALLOW_LOCAL_HTTP=1 eas build --local --platform android --profile preview"
+   },
+   "private": true

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import hashlib
 import json
+import math
 import os
+import socket
 import secrets
 import sqlite3
 import ssl
@@ -40,17 +42,16 @@ class ApiError(Exception):
 
 
 def load_local_environment() -> None:
-    env_file = BACKEND_DIR / ".env.local"
-    if not env_file.exists():
-        return
-
-    for raw_line in env_file.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#") or "=" not in line:
+    # Explicit process environment wins; .env.local overrides the shared .env template.
+    for env_file in (BACKEND_DIR / ".env.local", BACKEND_DIR / ".env"):
+        if not env_file.exists():
             continue
-        name, value = line.split("=", 1)
-        value = value.strip().strip("\"'")
-        os.environ.setdefault(name.strip(), value)
+        for raw_line in env_file.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            name, value = line.split("=", 1)
+            os.environ.setdefault(name.strip(), value.strip().strip("\"'"))
 
 
 load_local_environment()
@@ -120,9 +121,11 @@ def validate_request(value: object) -> tuple[float, float, str, int, str]:
     if (
         isinstance(latitude, bool)
         or not isinstance(latitude, (int, float))
+        or not math.isfinite(latitude)
         or not -90 <= latitude <= 90
         or isinstance(longitude, bool)
         or not isinstance(longitude, (int, float))
+        or not math.isfinite(longitude)
         or not -180 <= longitude <= 180
     ):
         raise ApiError(400, "invalid_location", "Valid latitude and longitude are required.")
@@ -414,8 +417,8 @@ class SillageRequestHandler(BaseHTTPRequestHandler):
             latitude, longitude, theme, duration, language = validate_request(payload)
             story = create_story(latitude, longitude, theme, duration, language)
             self.send_json(200, story)
-        except json.JSONDecodeError:
-            self.send_json(400, {"error": "invalid_json", "message": "Request body must be valid JSON."})
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            self.send_json(400, {"error": "invalid_json", "message": "Request body must be valid UTF-8 JSON."})
         except ApiError as error:
             self.send_json(error.status, {"error": error.code, "message": error.message})
         except (HTTPError, URLError, TimeoutError):
@@ -449,13 +452,41 @@ class SillageRequestHandler(BaseHTTPRequestHandler):
         print(f"{self.command} {self.path} status={self.last_status}")
 
 
+def lan_ipv4_addresses() -> list[str]:
+    addresses: set[str] = set()
+    try:
+        for result in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            address = result[4][0]
+            if not address.startswith("127."):
+                addresses.add(address)
+    except OSError:
+        pass
+    # A UDP connect discovers the interface selected for the default route without sending data.
+    probe = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        probe.connect(("192.0.2.1", 9))
+        address = probe.getsockname()[0]
+        if not address.startswith("127."):
+            addresses.add(address)
+    except OSError:
+        pass
+    finally:
+        probe.close()
+    return sorted(addresses)
+
+
 def main() -> None:
     server = ThreadingHTTPServer((HOST, PORT), SillageRequestHandler)
     generation_status = f"enabled ({OPENAI_MODEL})" if OPENAI_API_KEY else "disabled (source-summary mode)"
     auth_status = "token required" if API_TOKEN else "no API token; trusted LAN only"
-    print(f"Sillage API listening on {HOST}:{PORT}")
-    print(f"Generation: {generation_status}; authentication: {auth_status}")
-    print(f"Shared story cache: {DATABASE_PATH}")
+    print(f"Sillage API listening on {HOST}:{PORT}", flush=True)
+    addresses = lan_ipv4_addresses()
+    for address in addresses:
+        print(f"LAN address: http://{address}:{PORT}", flush=True)
+    if not addresses:
+        print("LAN address: none detected; check the computer's network connection.", flush=True)
+    print(f"Generation: {generation_status}; authentication: {auth_status}", flush=True)
+    print(f"Shared story cache: {DATABASE_PATH}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

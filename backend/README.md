@@ -5,37 +5,43 @@ SQLite cache. It uses no ChatGPT OAuth and has no API key in the mobile client.
 
 ## Run on a trusted local network
 
-1. Make sure the phone and computer are connected to the same trusted Wi-Fi.
-2. Start the server from the project root:
+1. Put the phone and computer on the same trusted Wi-Fi.
+2. Optionally copy `.env.example` to `.env` in this directory and set `SILLAGE_API_TOKEN`.
+   The API key and model are optional; set `OPENAI_API_KEY` and `OPENAI_MODEL` only to enable
+   unreviewed AI draft generation. Never put the OpenAI key in the app.
+3. Start the API from this directory:
 
    ```sh
-   npm run server
+   python server.py
    ```
 
-3. Configure the app with `http://<computer-LAN-IP>:8787` in Settings. The initial prototype
-   default is the LAN address used during setup; edit it if the address changes.
-4. In the app, enable **Recherche de récits** and explicitly request a nearby story.
+   Linux may use `python3 server.py`. The server binds to `0.0.0.0`, listens on port `8787`
+   by default, and prints detected LAN addresses. Set `SILLAGE_HOST` or `SILLAGE_PORT` to
+   override those defaults.
+4. In the app Settings, enter `http://<computer-LAN-IP>:8787`, the same API token if set,
+   and tap **Tester la connexion**. Then enable **Recherche de récits** and explicitly
+   request a nearby story.
 
-The server binds to `0.0.0.0` so a phone can reach it. It is an unauthenticated, local-network
-development service when `SILLAGE_API_TOKEN` is blank; do not use it on public Wi-Fi or expose
-port 8787 to the internet. If an OpenAI API key is configured, a token is mandatory at startup.
+On Windows, allow Python through Windows Defender Firewall on **Private networks**, or add an
+inbound TCP rule for port 8787. On Linux, allow TCP port 8787 in the host firewall. Do not
+expose this development service to public Wi-Fi or the internet. With a blank token, anyone on
+the local network can use the service; use a token on shared networks.
 
 ## Sources and generation
 
 - Nearby article introductions are retrieved from the French or English Wikipedia API.
 - Without an OpenAI key, the API returns a clearly labelled source excerpt and caches it.
-- With `OPENAI_API_KEY`, `OPENAI_MODEL`, and `SILLAGE_API_TOKEN` set in `backend/.env.local`,
-  the API uses the OpenAI Responses API to create an **unreviewed draft** constrained to those
-  extracts. This is not a zero-hallucination guarantee or an editorial publication pipeline.
+- With `OPENAI_API_KEY`, `OPENAI_MODEL`, and `SILLAGE_API_TOKEN` set in `.env`, the API uses
+  the OpenAI Responses API to create an **unreviewed draft** constrained to those extracts.
+  This is not a zero-hallucination guarantee or an editorial publication pipeline.
 - Text and source links are cached in SQLite for 30 days by a 3-decimal rounded location cell,
   language, theme, duration, and provider mode. Exact coordinates and user identity are not
   stored. The app rounds coordinates before sending; requests are made only after explicit
   consent.
-- API requests are not logged with their bodies. Wikimedia and OpenAI are external processors
-  for the respective requests; users must be told before enabling server search.
+- API request bodies are not logged. Wikimedia and OpenAI are external processors for the
+  respective requests; users must be told before enabling server search.
 
-Copy `.env.example` to `.env.local` before adding local configuration. `.env.local` and the
-SQLite cache are ignored by Git.
+The `.env` file and SQLite cache are ignored by Git.
 
 ## Endpoints
 
