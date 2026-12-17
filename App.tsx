@@ -3,6 +3,9 @@ import { StatusBar } from 'expo-status-bar';
 import Constants from 'expo-constants';
 import * as Location from 'expo-location';
 import * as Speech from 'expo-speech';
+import { File, Paths } from 'expo-file-system';
+import { setAudioModeAsync, useAudioPlayer } from 'expo-audio';
+import { Image, useWindowDimensions } from 'react-native';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
@@ -19,6 +22,7 @@ import {
 const themes = ['Préhistoire', 'Petite histoire', 'Architecture', 'Récits étonnants'];
 const preferencesStorageKey = 'sillage.preferences.v1';
 const settingsStorageKey = 'sillage.settings.v1';
+const aiStorageKey = 'sillage.ai-settings.v1';
 const progressStorageKey = 'sillage.progress.v1';
 const configuredApiBaseUrl =
   typeof Constants.expoConfig?.extra?.apiBaseUrl === 'string'
@@ -63,6 +67,7 @@ type NearbyStory = {
   generated: boolean;
   cached: boolean;
   notice: string;
+  audioBase64?: string;
 };
 
 const initialProgress: VisitProgress = { count: 0, lastVisitAt: null };
@@ -110,6 +115,7 @@ function parseNearbyStory(value: unknown): NearbyStory | null {
     generated: value.generated,
     cached: value.cached,
     notice: value.notice,
+    ...(typeof value.audioBase64 === 'string' ? { audioBase64: value.audioBase64 } : {}),
   };
 }
 
@@ -162,6 +168,19 @@ export default function App() {
   const [proximityTrackingEnabled, setProximityTrackingEnabled] = useState(false);
   const [apiBaseUrl, setApiBaseUrl] = useState(configuredApiBaseUrl);
   const [apiToken, setApiToken] = useState(configuredApiToken);
+  const [aiProvider, setAiProvider] = useState('openai');
+  const [aiApiKey, setAiApiKey] = useState('');
+  const [aiModel, setAiModel] = useState('');
+  const [aiBaseUrl, setAiBaseUrl] = useState('https://api.openai.com/v1');
+  const [ttsModel, setTtsModel] = useState('gpt-4o-mini-tts');
+  const [ttsVoice, setTtsVoice] = useState('alloy');
+  const [mapCenter, setMapCenter] = useState(demoPlace);
+  const { width: viewportWidth } = useWindowDimensions();
+  const audioPlayer = useAudioPlayer(null);
+
+  useEffect(() => {
+    void setAudioModeAsync({ playsInSilentMode: true, interruptionMode: 'doNotMix' });
+  }, []);
   const [serverLocationConsent, setServerLocationConsent] = useState(false);
   const [serverHealthMessage, setServerHealthMessage] = useState('');
   const [serverHealthLoading, setServerHealthLoading] = useState(false);
@@ -202,10 +221,11 @@ export default function App() {
 
     const loadData = async () => {
       try {
-        const [savedPreferences, savedSettings, savedProgress] = await Promise.all([
+        const [savedPreferences, savedSettings, savedProgress, savedAiSettings] = await Promise.all([
           AsyncStorage.getItem(preferencesStorageKey),
           AsyncStorage.getItem(settingsStorageKey),
           AsyncStorage.getItem(progressStorageKey),
+          AsyncStorage.getItem(aiStorageKey),
         ]);
         if (!active) return;
 
@@ -233,6 +253,18 @@ export default function App() {
             if (typeof parsed.serverLocationConsent === 'boolean') {
               setServerLocationConsent(parsed.serverLocationConsent);
             }
+          }
+        }
+
+        if (savedAiSettings) {
+          const parsed: unknown = JSON.parse(savedAiSettings);
+          if (isRecord(parsed)) {
+            if (typeof parsed.provider === 'string') setAiProvider(parsed.provider);
+            if (typeof parsed.apiKey === 'string') setAiApiKey(parsed.apiKey);
+            if (typeof parsed.model === 'string') setAiModel(parsed.model);
+            if (typeof parsed.baseUrl === 'string') setAiBaseUrl(parsed.baseUrl);
+            if (typeof parsed.ttsModel === 'string') setTtsModel(parsed.ttsModel);
+            if (typeof parsed.ttsVoice === 'string') setTtsVoice(parsed.ttsVoice);
           }
         }
 
@@ -342,6 +374,14 @@ export default function App() {
 
   useEffect(() => {
     if (!dataReady || storageError) return;
+    AsyncStorage.setItem(aiStorageKey, JSON.stringify({
+      provider: aiProvider, apiKey: aiApiKey, model: aiModel, baseUrl: aiBaseUrl,
+      ttsModel, ttsVoice,
+    })).catch(() => setStorageError(preferenceStorageError));
+  }, [aiApiKey, aiBaseUrl, aiModel, aiProvider, dataReady, storageError, ttsModel, ttsVoice]);
+
+  useEffect(() => {
+    if (!dataReady || storageError) return;
     AsyncStorage.setItem(
       progressStorageKey,
       JSON.stringify({ count: visitCount, lastVisitAt }),
@@ -352,6 +392,7 @@ export default function App() {
     setPlaybackMessage('');
     speechActiveRef.current = true;
     setIsSpeaking(true);
+    const speakLocally = () => {
     const chunks = splitSpeechText(nearbyStory?.text ?? storyText);
     const speakChunk = (index: number) => {
       try {
@@ -386,6 +427,31 @@ export default function App() {
     };
 
     if (chunks.length > 0) speakChunk(0);
+    };
+    const audio = nearbyStory?.audioBase64;
+    if (audio) {
+      void (async () => {
+        try {
+          const file = new File(Paths.cache, `sillage-narration-${Date.now()}.mp3`);
+          file.create({ overwrite: true });
+          await file.write(audio, { encoding: 'base64' });
+          audioPlayer.replace({ uri: file.uri });
+          audioPlayer.play();
+          setIsSpeaking(true);
+          const finish = audioPlayer.addListener('playbackStatusUpdate', (status) => {
+            if (status.didJustFinish) {
+              finish.remove();
+              setIsSpeaking(false);
+            }
+          });
+        } catch {
+          setPlaybackMessage('Voix cloud indisponible ; lecture locale utilisée.');
+          speakLocally();
+        }
+      })();
+      return;
+    }
+    speakLocally();
   };
   playSampleRef.current = playSample;
   useEffect(() => {
@@ -396,6 +462,7 @@ export default function App() {
     speechActiveRef.current = false;
     try {
       await Speech.stop();
+      audioPlayer.pause();
       setIsSpeaking(false);
     } catch {
       setIsSpeaking(false);
@@ -625,6 +692,7 @@ export default function App() {
       });
       const latitude = Math.round(position.coords.latitude * 1000) / 1000;
       const longitude = Math.round(position.coords.longitude * 1000) / 1000;
+      setMapCenter({ latitude, longitude, name: 'Votre position', area: 'Position approximative' });
       const response = await fetch(`${baseUrl}/api/stories/nearby`, {
         method: 'POST',
         headers: requestHeaders(),
@@ -634,6 +702,7 @@ export default function App() {
           theme: selectedTheme,
           duration: selectedDuration,
           language: 'fr',
+          aiProvider, aiApiKey, aiModel, aiBaseUrl, ttsModel, ttsVoice,
         }),
       });
       const result: unknown = await response.json();
@@ -648,6 +717,7 @@ export default function App() {
       const story = parseNearbyStory(result);
       if (!story) throw new Error('Le serveur a renvoyé un récit incomplet.');
       setNearbyStory(story);
+      setMapCenter({ latitude, longitude, name: 'Votre position', area: 'Position approximative' });
       handleTrackedPosition(position, false);
       setStoryRequestMessage(
         story.cached ? 'Servi depuis le cache partagé.' : 'Nouveau contenu récupéré.',
@@ -662,6 +732,17 @@ export default function App() {
       setStoryRequestLoading(false);
     }
   };
+
+  const mapZoom = 15;
+  const mapScale = 2 ** mapZoom;
+  const mapLatitudeRad = (mapCenter.latitude * Math.PI) / 180;
+  const mapTileX = ((mapCenter.longitude + 180) / 360) * mapScale;
+  const mapTileY = ((1 - Math.asinh(Math.tan(mapLatitudeRad)) / Math.PI) / 2) * mapScale;
+  const mapTileOriginX = Math.floor(mapTileX);
+  const mapTileOriginY = Math.floor(mapTileY);
+  const mapViewWidth = Math.max(240, viewportWidth - 40);
+  const mapTilesWide = Math.ceil(mapViewWidth / 256) + 2;
+  const mapTilesHigh = 2;
 
   const rank =
     visitCount >= 5
@@ -914,22 +995,26 @@ export default function App() {
             </Text>
             <View style={styles.mapCard}>
               <View style={styles.mapArt}>
-                <View style={styles.mapBlockOne} />
-                <View style={styles.mapBlockTwo} />
-                <View style={styles.mapBlockThree} />
-                <View style={styles.mapCanal} />
-                <View style={styles.mapRoadOne} />
-                <View style={styles.mapRoadTwo} />
-                <View style={styles.mapPin}>
-                  <Text style={styles.mapPinDot}>●</Text>
-                </View>
+                {Array.from({ length: mapTilesHigh }, (_, row) =>
+                  Array.from({ length: mapTilesWide }, (_, column) => {
+                    const tileX = mapTileOriginX + column - Math.floor(mapTilesWide / 2);
+                    const tileY = mapTileOriginY + row - Math.floor(mapTilesHigh / 2);
+                    const normalizedX = ((tileX % mapScale) + mapScale) % mapScale;
+                    return (
+                      <Image
+                        key={`${mapZoom}-${normalizedX}-${tileY}`}
+                        source={{ uri: `https://tile.openstreetmap.org/${mapZoom}/${normalizedX}/${tileY}.png` }}
+                        style={{ position: 'absolute', width: 256, height: 256,
+                          left: (column - Math.floor(mapTilesWide / 2)) * 256 + mapViewWidth / 2 - (mapTileX % 1) * 256,
+                          top: (row - Math.floor(mapTilesHigh / 2)) * 256 + 117 - (mapTileY % 1) * 256 }}
+                      />
+                    );
+                  }),
+                )}
+                <View style={styles.mapPin}><Text style={styles.mapPinDot}>●</Text></View>
                 <View style={styles.mapLabel}>
-                  <Text style={styles.mapLabelTitle}>Canal du Midi</Text>
-                  <Text style={styles.mapLabelDetail}>Toulouse · lieu démo</Text>
-                </View>
-                <View style={styles.mapCompass}>
-                  <Text style={styles.mapCompassText}>N</Text>
-                  <Text style={styles.mapCompassArrow}>↑</Text>
+                  <Text style={styles.mapLabelTitle}>{mapCenter.name}</Text>
+                  <Text style={styles.mapLabelDetail}>{mapCenter.area}</Text>
                 </View>
               </View>
               <View style={styles.mapFooter}>
@@ -942,7 +1027,7 @@ export default function App() {
                   accessibilityRole="link"
                   onPress={() => void openExternalLink(mapUrl)}
                 >
-                  <Text style={styles.mapLink}>© OpenStreetMap ↗</Text>
+                  <Text style={styles.mapLink}>© OpenStreetMap · tuiles en ligne ↗</Text>
                 </Pressable>
               </View>
             </View>
@@ -1074,6 +1159,18 @@ export default function App() {
                 style={styles.textInput}
                 value={apiToken}
               />
+              <Text style={styles.inputLabel}>Fournisseur IA texte</Text>
+              <TextInput autoCapitalize="none" onChangeText={setAiProvider} placeholder="openai, openai-compatible, mistral, anthropic, gemini" style={styles.textInput} value={aiProvider} />
+              <Text style={styles.inputLabel}>Clé API IA (conservée sur cet appareil)</Text>
+              <TextInput autoCapitalize="none" autoCorrect={false} onChangeText={setAiApiKey} placeholder="Facultatif — sinon utilise .env du serveur" secureTextEntry style={styles.textInput} value={aiApiKey} />
+              <Text style={styles.inputLabel}>Modèle texte</Text>
+              <TextInput autoCapitalize="none" onChangeText={setAiModel} placeholder="Ex. gpt-4.1-mini" style={styles.textInput} value={aiModel} />
+              <Text style={styles.inputLabel}>URL API compatible OpenAI (si besoin)</Text>
+              <TextInput autoCapitalize="none" autoCorrect={false} keyboardType="url" onChangeText={setAiBaseUrl} style={styles.textInput} value={aiBaseUrl} />
+              <Text style={styles.inputLabel}>Modèle voix OpenAI et voix</Text>
+              <TextInput autoCapitalize="none" onChangeText={setTtsModel} placeholder="gpt-4o-mini-tts ou tts-1" style={styles.textInput} value={ttsModel} />
+              <TextInput autoCapitalize="none" onChangeText={setTtsVoice} placeholder="alloy" style={styles.textInput} value={ttsVoice} />
+              <Text style={styles.settingFootnote}>Les clés saisies ici sont envoyées au backend sur votre réseau local pour la demande. Utilisez uniquement un Wi-Fi de confiance. Texte/voix cloud facultatifs : en cas d’échec de la voix cloud, la voix système prend le relais.</Text>
               <Pressable
                 accessibilityRole="button"
                 disabled={serverHealthLoading}

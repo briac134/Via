@@ -1,0 +1,681 @@
+diff --git a/App.tsx b/App.tsx
+index 483c80c..d692e62 100644
+--- a/App.tsx
++++ b/App.tsx
+@@ -3,6 +3,9 @@ import { StatusBar } from 'expo-status-bar';
+ import Constants from 'expo-constants';
+ import * as Location from 'expo-location';
+ import * as Speech from 'expo-speech';
++import { File, Paths } from 'expo-file-system';
++import { setAudioModeAsync, useAudioPlayer } from 'expo-audio';
++import { Image, useWindowDimensions } from 'react-native';
+ import { useEffect, useMemo, useRef, useState } from 'react';
+ import {
+   ActivityIndicator,
+@@ -19,6 +22,7 @@ import {
+ const themes = ['Préhistoire', 'Petite histoire', 'Architecture', 'Récits étonnants'];
+ const preferencesStorageKey = 'sillage.preferences.v1';
+ const settingsStorageKey = 'sillage.settings.v1';
++const aiStorageKey = 'sillage.ai-settings.v1';
+ const progressStorageKey = 'sillage.progress.v1';
+ const configuredApiBaseUrl =
+   typeof Constants.expoConfig?.extra?.apiBaseUrl === 'string'
+@@ -63,6 +67,7 @@ type NearbyStory = {
+   generated: boolean;
+   cached: boolean;
+   notice: string;
++  audioBase64?: string;
+ };
+ 
+ const initialProgress: VisitProgress = { count: 0, lastVisitAt: null };
+@@ -110,6 +115,7 @@ function parseNearbyStory(value: unknown): NearbyStory | null {
+     generated: value.generated,
+     cached: value.cached,
+     notice: value.notice,
++    ...(typeof value.audioBase64 === 'string' ? { audioBase64: value.audioBase64 } : {}),
+   };
+ }
+ 
+@@ -162,6 +168,19 @@ export default function App() {
+   const [proximityTrackingEnabled, setProximityTrackingEnabled] = useState(false);
+   const [apiBaseUrl, setApiBaseUrl] = useState(configuredApiBaseUrl);
+   const [apiToken, setApiToken] = useState(configuredApiToken);
++  const [aiProvider, setAiProvider] = useState('openai');
++  const [aiApiKey, setAiApiKey] = useState('');
++  const [aiModel, setAiModel] = useState('');
++  const [aiBaseUrl, setAiBaseUrl] = useState('https://api.openai.com/v1');
++  const [ttsModel, setTtsModel] = useState('gpt-4o-mini-tts');
++  const [ttsVoice, setTtsVoice] = useState('alloy');
++  const [mapCenter, setMapCenter] = useState(demoPlace);
++  const { width: viewportWidth } = useWindowDimensions();
++  const audioPlayer = useAudioPlayer(null);
++
++  useEffect(() => {
++    void setAudioModeAsync({ playsInSilentMode: true, interruptionMode: 'doNotMix' });
++  }, []);
+   const [serverLocationConsent, setServerLocationConsent] = useState(false);
+   const [serverHealthMessage, setServerHealthMessage] = useState('');
+   const [serverHealthLoading, setServerHealthLoading] = useState(false);
+@@ -202,10 +221,11 @@ export default function App() {
+ 
+     const loadData = async () => {
+       try {
+-        const [savedPreferences, savedSettings, savedProgress] = await Promise.all([
++        const [savedPreferences, savedSettings, savedProgress, savedAiSettings] = await Promise.all([
+           AsyncStorage.getItem(preferencesStorageKey),
+           AsyncStorage.getItem(settingsStorageKey),
+           AsyncStorage.getItem(progressStorageKey),
++          AsyncStorage.getItem(aiStorageKey),
+         ]);
+         if (!active) return;
+ 
+@@ -236,6 +256,18 @@ export default function App() {
+           }
+         }
+ 
++        if (savedAiSettings) {
++          const parsed: unknown = JSON.parse(savedAiSettings);
++          if (isRecord(parsed)) {
++            if (typeof parsed.provider === 'string') setAiProvider(parsed.provider);
++            if (typeof parsed.apiKey === 'string') setAiApiKey(parsed.apiKey);
++            if (typeof parsed.model === 'string') setAiModel(parsed.model);
++            if (typeof parsed.baseUrl === 'string') setAiBaseUrl(parsed.baseUrl);
++            if (typeof parsed.ttsModel === 'string') setTtsModel(parsed.ttsModel);
++            if (typeof parsed.ttsVoice === 'string') setTtsVoice(parsed.ttsVoice);
++          }
++        }
++
+         if (savedProgress) {
+           const parsed: unknown = JSON.parse(savedProgress);
+           if (isRecord(parsed)) {
+@@ -340,6 +372,14 @@ export default function App() {
+     voiceId,
+   ]);
+ 
++  useEffect(() => {
++    if (!dataReady || storageError) return;
++    AsyncStorage.setItem(aiStorageKey, JSON.stringify({
++      provider: aiProvider, apiKey: aiApiKey, model: aiModel, baseUrl: aiBaseUrl,
++      ttsModel, ttsVoice,
++    })).catch(() => setStorageError(preferenceStorageError));
++  }, [aiApiKey, aiBaseUrl, aiModel, aiProvider, dataReady, storageError, ttsModel, ttsVoice]);
++
+   useEffect(() => {
+     if (!dataReady || storageError) return;
+     AsyncStorage.setItem(
+@@ -352,6 +392,7 @@ export default function App() {
+     setPlaybackMessage('');
+     speechActiveRef.current = true;
+     setIsSpeaking(true);
++    const speakLocally = () => {
+     const chunks = splitSpeechText(nearbyStory?.text ?? storyText);
+     const speakChunk = (index: number) => {
+       try {
+@@ -386,6 +427,31 @@ export default function App() {
+     };
+ 
+     if (chunks.length > 0) speakChunk(0);
++    };
++    const audio = nearbyStory?.audioBase64;
++    if (audio) {
++      void (async () => {
++        try {
++          const file = new File(Paths.cache, `sillage-narration-${Date.now()}.mp3`);
++          file.create({ overwrite: true });
++          await file.write(audio, { encoding: 'base64' });
++          audioPlayer.replace({ uri: file.uri });
++          audioPlayer.play();
++          setIsSpeaking(true);
++          const finish = audioPlayer.addListener('playbackStatusUpdate', (status) => {
++            if (status.didJustFinish) {
++              finish.remove();
++              setIsSpeaking(false);
++            }
++          });
++        } catch {
++          setPlaybackMessage('Voix cloud indisponible ; lecture locale utilisée.');
++          speakLocally();
++        }
++      })();
++      return;
++    }
++    speakLocally();
+   };
+   playSampleRef.current = playSample;
+   useEffect(() => {
+@@ -396,6 +462,7 @@ export default function App() {
+     speechActiveRef.current = false;
+     try {
+       await Speech.stop();
++      audioPlayer.pause();
+       setIsSpeaking(false);
+     } catch {
+       setIsSpeaking(false);
+@@ -625,6 +692,7 @@ export default function App() {
+       });
+       const latitude = Math.round(position.coords.latitude * 1000) / 1000;
+       const longitude = Math.round(position.coords.longitude * 1000) / 1000;
++      setMapCenter({ latitude, longitude, name: 'Votre position', area: 'Position approximative' });
+       const response = await fetch(`${baseUrl}/api/stories/nearby`, {
+         method: 'POST',
+         headers: requestHeaders(),
+@@ -634,6 +702,7 @@ export default function App() {
+           theme: selectedTheme,
+           duration: selectedDuration,
+           language: 'fr',
++          aiProvider, aiApiKey, aiModel, aiBaseUrl, ttsModel, ttsVoice,
+         }),
+       });
+       const result: unknown = await response.json();
+@@ -648,6 +717,7 @@ export default function App() {
+       const story = parseNearbyStory(result);
+       if (!story) throw new Error('Le serveur a renvoyé un récit incomplet.');
+       setNearbyStory(story);
++      setMapCenter({ latitude, longitude, name: 'Votre position', area: 'Position approximative' });
+       handleTrackedPosition(position, false);
+       setStoryRequestMessage(
+         story.cached ? 'Servi depuis le cache partagé.' : 'Nouveau contenu récupéré.',
+@@ -663,6 +733,17 @@ export default function App() {
+     }
+   };
+ 
++  const mapZoom = 15;
++  const mapScale = 2 ** mapZoom;
++  const mapLatitudeRad = (mapCenter.latitude * Math.PI) / 180;
++  const mapTileX = ((mapCenter.longitude + 180) / 360) * mapScale;
++  const mapTileY = ((1 - Math.asinh(Math.tan(mapLatitudeRad)) / Math.PI) / 2) * mapScale;
++  const mapTileOriginX = Math.floor(mapTileX);
++  const mapTileOriginY = Math.floor(mapTileY);
++  const mapViewWidth = Math.max(240, viewportWidth - 40);
++  const mapTilesWide = Math.ceil(mapViewWidth / 256) + 2;
++  const mapTilesHigh = 2;
++
+   const rank =
+     visitCount >= 5
+       ? 'Connaisseur'
+@@ -914,22 +995,26 @@ export default function App() {
+             </Text>
+             <View style={styles.mapCard}>
+               <View style={styles.mapArt}>
+-                <View style={styles.mapBlockOne} />
+-                <View style={styles.mapBlockTwo} />
+-                <View style={styles.mapBlockThree} />
+-                <View style={styles.mapCanal} />
+-                <View style={styles.mapRoadOne} />
+-                <View style={styles.mapRoadTwo} />
+-                <View style={styles.mapPin}>
+-                  <Text style={styles.mapPinDot}>●</Text>
+-                </View>
++                {Array.from({ length: mapTilesHigh }, (_, row) =>
++                  Array.from({ length: mapTilesWide }, (_, column) => {
++                    const tileX = mapTileOriginX + column - Math.floor(mapTilesWide / 2);
++                    const tileY = mapTileOriginY + row - Math.floor(mapTilesHigh / 2);
++                    const normalizedX = ((tileX % mapScale) + mapScale) % mapScale;
++                    return (
++                      <Image
++                        key={`${mapZoom}-${normalizedX}-${tileY}`}
++                        source={{ uri: `https://tile.openstreetmap.org/${mapZoom}/${normalizedX}/${tileY}.png` }}
++                        style={{ position: 'absolute', width: 256, height: 256,
++                          left: (column - Math.floor(mapTilesWide / 2)) * 256 + mapViewWidth / 2 - (mapTileX % 1) * 256,
++                          top: (row - Math.floor(mapTilesHigh / 2)) * 256 + 117 - (mapTileY % 1) * 256 }}
++                      />
++                    );
++                  }),
++                )}
++                <View style={styles.mapPin}><Text style={styles.mapPinDot}>●</Text></View>
+                 <View style={styles.mapLabel}>
+-                  <Text style={styles.mapLabelTitle}>Canal du Midi</Text>
+-                  <Text style={styles.mapLabelDetail}>Toulouse · lieu démo</Text>
+-                </View>
+-                <View style={styles.mapCompass}>
+-                  <Text style={styles.mapCompassText}>N</Text>
+-                  <Text style={styles.mapCompassArrow}>↑</Text>
++                  <Text style={styles.mapLabelTitle}>{mapCenter.name}</Text>
++                  <Text style={styles.mapLabelDetail}>{mapCenter.area}</Text>
+                 </View>
+               </View>
+               <View style={styles.mapFooter}>
+@@ -942,7 +1027,7 @@ export default function App() {
+                   accessibilityRole="link"
+                   onPress={() => void openExternalLink(mapUrl)}
+                 >
+-                  <Text style={styles.mapLink}>© OpenStreetMap ↗</Text>
++                  <Text style={styles.mapLink}>© OpenStreetMap · tuiles en ligne ↗</Text>
+                 </Pressable>
+               </View>
+             </View>
+@@ -1074,6 +1159,18 @@ export default function App() {
+                 style={styles.textInput}
+                 value={apiToken}
+               />
++              <Text style={styles.inputLabel}>Fournisseur IA texte</Text>
++              <TextInput autoCapitalize="none" onChangeText={setAiProvider} placeholder="openai, openai-compatible, mistral, anthropic, gemini" style={styles.textInput} value={aiProvider} />
++              <Text style={styles.inputLabel}>Clé API IA (conservée sur cet appareil)</Text>
++              <TextInput autoCapitalize="none" autoCorrect={false} onChangeText={setAiApiKey} placeholder="Facultatif — sinon utilise .env du serveur" secureTextEntry style={styles.textInput} value={aiApiKey} />
++              <Text style={styles.inputLabel}>Modèle texte</Text>
++              <TextInput autoCapitalize="none" onChangeText={setAiModel} placeholder="Ex. gpt-4.1-mini" style={styles.textInput} value={aiModel} />
++              <Text style={styles.inputLabel}>URL API compatible OpenAI (si besoin)</Text>
++              <TextInput autoCapitalize="none" autoCorrect={false} keyboardType="url" onChangeText={setAiBaseUrl} style={styles.textInput} value={aiBaseUrl} />
++              <Text style={styles.inputLabel}>Modèle voix OpenAI et voix</Text>
++              <TextInput autoCapitalize="none" onChangeText={setTtsModel} placeholder="gpt-4o-mini-tts ou tts-1" style={styles.textInput} value={ttsModel} />
++              <TextInput autoCapitalize="none" onChangeText={setTtsVoice} placeholder="alloy" style={styles.textInput} value={ttsVoice} />
++              <Text style={styles.settingFootnote}>Les clés saisies ici sont envoyées au backend sur votre réseau local pour la demande. Utilisez uniquement un Wi-Fi de confiance. Texte/voix cloud facultatifs : en cas d’échec de la voix cloud, la voix système prend le relais.</Text>
+               <Pressable
+                 accessibilityRole="button"
+                 disabled={serverHealthLoading}
+diff --git a/README.md b/README.md
+index 471e008..f53a2c7 100644
+--- a/README.md
++++ b/README.md
+@@ -21,17 +21,32 @@ Le build local nécessite le JDK et l’Android SDK. Si Gradle ne trouve pas le
+ 
+ ## Tester sur un téléphone Android (réseau local)
+ 
+-Pour appliquer `via-local-testing.patch` à une copie propre du dépôt, lancer depuis la racine
+-(Windows PowerShell ou Linux) :
++Pour appliquer les patchs à une copie propre du dépôt, depuis sa racine sur macOS :
+ 
+ ```sh
+ git apply --check via-local-testing.patch
+ git apply via-local-testing.patch
++git apply --check via-ai-voice-map.patch
++git apply via-ai-voice-map.patch
+ npm install
++npx expo install expo-audio expo-file-system
++npx tsc --noEmit
+ ```
+ 
+-1. Mettre le téléphone et l’ordinateur sur le même Wi-Fi. Copier `backend/.env.example` vers
+-   `backend/.env` si un jeton ou OpenAI est nécessaire. La clé OpenAI reste uniquement sur le PC.
++Le patch `via-ai-voice-map.patch` est incrémental et doit être appliqué après `via-local-testing.patch`.
++`via-full.patch` regroupe l’ensemble des deux patchs pour une copie propre.
++
++Pour appliquer uniquement `via-local-testing.patch` (Windows PowerShell ou Linux) :
++
++```sh
++git apply --check via-local-testing.patch
++git apply via-local-testing.patch
++npm install
++```
++
++1. Mettre le téléphone et le Mac sur le même Wi-Fi. Depuis la racine du dépôt, lancer
++   `cp backend/.env.example backend/.env`, puis définir dans `backend/.env` le jeton, fournisseur,
++   clé et modèle si utilisés. La clé OpenAI reste uniquement sur le PC.
+ 2. Lancer l’API depuis `backend/` : `python server.py` sous Windows ou `python3 server.py`
+    sous Linux. Le serveur écoute sur `0.0.0.0:8787` et affiche les adresses LAN détectées.
+    Le port par défaut est `8787`; `SILLAGE_HOST` et `SILLAGE_PORT` peuvent le modifier.
+@@ -43,12 +58,14 @@ npm install
+ 
+ Construire un APK local (JDK et Android SDK requis ; HTTP local activé pour cette compilation) :
+ 
+-Linux/macOS:
++macOS (build APK release local, JDK/Android SDK requis):
+ 
+ ```sh
+-SILLAGE_ALLOW_LOCAL_HTTP=1 npx expo run:android --variant release
++SILLAGE_ALLOW_LOCAL_HTTP=1 EXPO_PUBLIC_API_URL=http://192.168.1.100:8787 npx expo run:android --variant release
+ ```
+ 
++Après modification des dépendances Expo, reconstruire/réinstaller l’application Android (il ne suffit pas de redémarrer Metro). Si Gradle local est déjà disponible, alternativement : `SILLAGE_ALLOW_LOCAL_HTTP=1 npx expo run:android --variant release`.
++
+ Windows PowerShell:
+ 
+ ```powershell
+@@ -80,7 +97,7 @@ pas des contenus vérifiés sans hallucination; voir [backend/README.md](./backe
+ 
+ - Interface compacte avec les onglets Écouter, Explorer et Réglages.
+ - Choix local du thème et du format de récit.
+-- Sélection parmi les voix françaises exposées par la synthèse vocale du téléphone. Les voix améliorées dépendent des packs installés sur l’appareil.
++- Lecture optionnelle d’une narration MP3 générée par OpenAI TTS; repli sur les voix système du téléphone si l’audio cloud échoue.
+ - Lecture d’un extrait de démonstration sourcé par l’UNESCO.
+ - Récupération manuelle d’un contenu proche via le backend. Le premier mode s’appuie sur des introductions Wikipédia ; la génération OpenAI est facultative et s’exécute uniquement sur le serveur.
+ - Cache SQLite partagé indexé par cellule de localisation arrondie, langue, thème, durée et mode de génération.
+@@ -92,7 +109,7 @@ La carte est un schéma d’interface, pas une carte routière. Le suivi de prox
+ ## État du prototype
+ 
+ - L’illustration de lieu est dessinée localement pour cette maquette ; les prochaines images devront provenir de sources licenciées et afficher leur attribution.
+-- Le repère de démonstration est issu d’une recherche OpenStreetMap ; la maquette ne charge pas de tuiles cartographiques.
++- La carte d’exploration affiche des tuiles OpenStreetMap sans SDK Google Maps ni clé Google ; elle requiert une connexion internet. Le point initial est celui de la démo et devient la position approximative après une demande consentie de récit.
+ - CarPlay et Android Auto ne sont pas intégrés. Une intégration voiture devra passer par leurs interfaces natives et validations de plateforme avant tout usage en conduite.
+ - L’application ne contient pas de clé de fournisseur IA. Un compte ChatGPT ou son OAuth ne fournit pas l’accès à l’API de génération ; voir [backend/README.md](./backend/README.md) pour le service local.
+ 
+@@ -102,6 +119,12 @@ Expo / React Native fournit un socle iOS et Android commun. La génération se f
+ 
+ Le prototype demande explicitement le consentement avant d’envoyer une position approximative au backend. Celui-ci interroge Wikipédia, puis éventuellement OpenAI avec les extraits — pas la position. Il conserve uniquement le contenu partagé et ses sources ; ni enregistrement vocal ni historique nominatif des trajets ne sont requis.
+ 
++## IA, voix et carte en test local
++
++Aucune API publique ne permet de convertir une souscription ChatGPT en quota API tiers via OAuth. Aucun flux OAuth n’est implémenté. Le backend n’essaie pas de lire `~/.codex/auth.json`: ces identifiants sont destinés à Codex CLI et ne constituent pas une intégration publique stable pour une app mobile. Configurez une clé API de fournisseur ou utilisez le mode sources sans IA. Paramètres détaillés dans [backend/README.md](./backend/README.md).
++
++La carte utilise des tuiles publiques OpenStreetMap sur internet; attribution conservée dans l’interface. Pour une distribution réelle, consulter la politique d’usage des tuiles OSM et envisager un fournisseur conforme.
++
+ Le business model proposé, avec hypothèses tarifaires à tester, est détaillé dans [BUSINESS_MODEL.md](./BUSINESS_MODEL.md).
+ 
+ All Rights Reserved.
+diff --git a/backend/.env.example b/backend/.env.example
+index 67abfae..a910e7b 100644
+--- a/backend/.env.example
++++ b/backend/.env.example
+@@ -1,10 +1,16 @@
+-# Copy this file to .env. Never put OPENAI_API_KEY in the mobile app.
+-# Without OPENAI_API_KEY, the API serves the nearest Wikipedia introduction.
+-OPENAI_API_KEY=
+-# Required with OPENAI_API_KEY. Choose a model enabled for your API project.
+-OPENAI_MODEL=
+-# Optional for source-only LAN testing; required if OpenAI generation is enabled.
++# Copy to .env. Keep credentials server-side unless entering them explicitly in the app.
+ SILLAGE_API_TOKEN=
+ SILLAGE_HOST=0.0.0.0
+ SILLAGE_PORT=8787
++# Text generation: openai, openai-compatible, mistral, anthropic, gemini
++SILLAGE_AI_PROVIDER=openai
++SILLAGE_AI_API_KEY=
++SILLAGE_AI_MODEL=
++# OpenAI Responses API defaults and OpenAI-compatible API root (e.g. local/provider URL)
++OPENAI_API_KEY=
++OPENAI_MODEL=
++OPENAI_BASE_URL=https://api.openai.com/v1
++# OpenAI-compatible TTS. Mistral/Anthropic/Gemini text selections use device speech instead.
++OPENAI_TTS_MODEL=gpt-4o-mini-tts
++OPENAI_TTS_VOICE=alloy
+ # Optional: SILLAGE_CACHE_DB=./sillage-cache.sqlite3
+diff --git a/backend/README.md b/backend/README.md
+index 72e2636..8535727 100644
+--- a/backend/README.md
++++ b/backend/README.md
+@@ -1,14 +1,19 @@
+ # Sillage local API
+ 
+ The Python standard-library server provides a phone-accessible story endpoint and a shared
+-SQLite cache. It uses no ChatGPT OAuth and has no API key in the mobile client.
++SQLite cache. No ChatGPT OAuth is used. Users may configure provider credentials on the server
++or enter them in the app's local testing settings; app-entered keys are sent over the LAN only
++when an explicit nearby-story request is made.
+ 
+ ## Run on a trusted local network
+ 
+ 1. Put the phone and computer on the same trusted Wi-Fi.
+-2. Optionally copy `.env.example` to `.env` in this directory and set `SILLAGE_API_TOKEN`.
+-   The API key and model are optional; set `OPENAI_API_KEY` and `OPENAI_MODEL` only to enable
+-   unreviewed AI draft generation. Never put the OpenAI key in the app.
++2. Copy `.env.example` to `.env`; set `SILLAGE_API_TOKEN`, `SILLAGE_AI_PROVIDER`,
++   `SILLAGE_AI_API_KEY`, and `SILLAGE_AI_MODEL`. Supported text providers are OpenAI,
++   OpenAI-compatible chat completions, Mistral, Anthropic, and Gemini. Alternatively use the
++   app settings to send a provider/key/model override. OpenAI/OpenAI-compatible TTS uses
++   `OPENAI_TTS_MODEL` and `OPENAI_TTS_VOICE`; other text providers and TTS failures use local
++   device speech. Never commit secrets; app-entered credentials are stored on that device.
+ 3. Start the API from this directory:
+ 
+    ```sh
+@@ -31,9 +36,10 @@ the local network can use the service; use a token on shared networks.
+ 
+ - Nearby article introductions are retrieved from the French or English Wikipedia API.
+ - Without an OpenAI key, the API returns a clearly labelled source excerpt and caches it.
+-- With `OPENAI_API_KEY`, `OPENAI_MODEL`, and `SILLAGE_API_TOKEN` set in `.env`, the API uses
+-  the OpenAI Responses API to create an **unreviewed draft** constrained to those extracts.
+-  This is not a zero-hallucination guarantee or an editorial publication pipeline.
++- Text generation sends cited source extracts to the configured provider. Generated text is
++  an unreviewed draft and not a zero-hallucination guarantee.
++- OpenAI-compatible TTS returns optional MP3 audio. The app plays it with `expo-audio` and
++  falls back to on-device `expo-speech` if cloud speech fails. Audio itself is not cached.
+ - Text and source links are cached in SQLite for 30 days by a 3-decimal rounded location cell,
+   language, theme, duration, and provider mode. Exact coordinates and user identity are not
+   stored. The app rounds coordinates before sending; requests are made only after explicit
+@@ -47,7 +53,10 @@ The `.env` file and SQLite cache are ignored by Git.
+ 
+ - `GET /api/health` — reports availability and whether server-side generation is configured.
+ - `POST /api/stories/nearby` — accepts rounded `latitude`, `longitude`, `theme`, `duration`,
+-  and `language`; returns a text draft and source links.
++  `language`, plus optional AI provider settings; returns a text draft, source links and
++  `audioBase64` when OpenAI-compatible TTS succeeds. Keep request limits appropriate for local
++  testing; this prototype is not hardened for public exposure.
+ 
+-The model name and API endpoint follow the
+-[OpenAI Responses API documentation](https://developers.openai.com/api/docs).
++App-entered API keys travel to the local backend over the configured connection. Do not expose
++the development backend or use untrusted Wi-Fi. For compatible providers set the expected chat
++completions URL root. ChatGPT subscription/OAuth credentials are not an API key.
+diff --git a/backend/server.py b/backend/server.py
+index f7c71d7..d1056a2 100644
+--- a/backend/server.py
++++ b/backend/server.py
+@@ -22,7 +22,7 @@ from urllib.request import Request, urlopen
+ BACKEND_DIR = Path(__file__).resolve().parent
+ DATABASE_PATH = Path(os.environ.get("SILLAGE_CACHE_DB", BACKEND_DIR / "sillage-cache.sqlite3"))
+ CACHE_TTL_SECONDS = 30 * 24 * 60 * 60
+-MAX_REQUEST_BYTES = 4096
++MAX_REQUEST_BYTES = 16_384
+ RATE_LIMIT_REQUESTS = 12
+ RATE_LIMIT_WINDOW_SECONDS = 60
+ ALLOWED_THEMES = {
+@@ -58,6 +58,12 @@ load_local_environment()
+ API_TOKEN = os.environ.get("SILLAGE_API_TOKEN", "").strip()
+ OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
+ OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "").strip()
++AI_PROVIDER = os.environ.get("SILLAGE_AI_PROVIDER", "openai").strip().lower()
++AI_API_KEY = os.environ.get("SILLAGE_AI_API_KEY", OPENAI_API_KEY).strip()
++AI_MODEL = os.environ.get("SILLAGE_AI_MODEL", OPENAI_MODEL).strip()
++OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
++OPENAI_TTS_MODEL = os.environ.get("OPENAI_TTS_MODEL", "gpt-4o-mini-tts").strip()
++OPENAI_TTS_VOICE = os.environ.get("OPENAI_TTS_VOICE", "alloy").strip()
+ HOST = os.environ.get("SILLAGE_HOST", "0.0.0.0")
+ PORT = int(os.environ.get("SILLAGE_PORT", "8787"))
+ 
+@@ -97,13 +103,15 @@ def request_cache_key(
+     theme: str,
+     duration: int,
+     language: str,
++    settings: dict[str, str],
+ ) -> tuple[str, float, float]:
+     rounded_latitude = round(latitude, 3)
+     rounded_longitude = round(longitude, 3)
+-    provider = f"openai:{OPENAI_MODEL}" if OPENAI_API_KEY else "source-summary"
++    provider = f"{settings['provider']}:{settings['model']}:{settings['base_url']}"
++    credential_fingerprint = hashlib.sha256(settings["key"].encode("utf-8")).hexdigest()
+     identity = (
+         f"{rounded_latitude:.3f}|{rounded_longitude:.3f}|"
+-        f"{theme}|{duration}|{language}|{provider}"
++        f"{theme}|{duration}|{language}|{provider}|{credential_fingerprint}"
+     )
+     return hashlib.sha256(identity.encode("utf-8")).hexdigest(), rounded_latitude, rounded_longitude
+ 
+@@ -214,13 +222,32 @@ def fetch_wikipedia_sources(
+     return sources
+ 
+ 
++def provider_settings(value: dict) -> dict[str, str]:
++    """Resolve per-request testing overrides, otherwise use the server's .env defaults."""
++    provider = str(value.get("aiProvider") or AI_PROVIDER).strip().lower()
++    key = str(value.get("aiApiKey") or AI_API_KEY).strip()
++    model = str(value.get("aiModel") or AI_MODEL).strip()
++    base_url = str(value.get("aiBaseUrl") or OPENAI_BASE_URL).strip().rstrip("/")
++    tts_model = str(value.get("ttsModel") or OPENAI_TTS_MODEL).strip()
++    voice = str(value.get("ttsVoice") or OPENAI_TTS_VOICE).strip()
++    allowed = {"openai", "openai-compatible", "mistral", "anthropic", "gemini"}
++    if provider not in allowed:
++        raise ApiError(400, "invalid_provider", "Unsupported AI provider.")
++    for name, item, maximum in (("model", model, 160), ("voice", voice, 80), ("base URL", base_url, 500)):
++        if len(item) > maximum:
++            raise ApiError(400, "invalid_ai_settings", f"AI {name} is too long.")
++    return {"provider": provider, "key": key, "model": model, "base_url": base_url,
++            "tts_model": tts_model, "voice": voice}
++
++
+ def build_story_text(
+     sources: list[dict[str, str]],
+     theme: str,
+     duration: int,
+     language: str,
++    settings: dict[str, str],
+ ) -> tuple[str, bool]:
+-    if not OPENAI_API_KEY:
++    if not settings["key"] or not settings["model"]:
+         return sources[0]["extract"][:1800], False
+ 
+     source_material = [
+@@ -243,65 +270,79 @@ def build_story_text(
+     if language == "en":
+         instructions += " Write the narration in English."
+ 
+-    request_body = json.dumps(
+-        {
+-            "model": OPENAI_MODEL,
+-            "instructions": instructions,
+-            "input": (
+-                f"Thème: {theme}\nDurée visée: {duration} minutes.\n"
+-                "Rédige un texte oral adapté au temps indiqué, sans dépasser les faits sourcés.\n"
+-                f"Sources:\n{json.dumps(source_material, ensure_ascii=False)}"
+-            ),
+-            "max_output_tokens": 900 if duration == 5 else 3200,
+-            "store": False,
+-        },
+-        ensure_ascii=False,
+-    ).encode("utf-8")
+-    request = Request(
+-        "https://api.openai.com/v1/responses",
+-        data=request_body,
+-        headers={
+-            "Authorization": f"Bearer {OPENAI_API_KEY}",
+-            "Content-Type": "application/json",
+-            "Accept": "application/json",
+-        },
+-        method="POST",
+-    )
++    prompt = (f"Thème: {theme}\nDurée visée: {duration} minutes.\n"
++              "Rédige un texte oral adapté au temps indiqué, sans dépasser les faits sourcés.\n"
++              f"Sources:\n{json.dumps(source_material, ensure_ascii=False)}")
++    provider = settings["provider"]
++    if provider == "anthropic":
++        url = "https://api.anthropic.com/v1/messages"
++        body = {"model": settings["model"], "max_tokens": 3200,
++                "system": instructions, "messages": [{"role": "user", "content": prompt}]}
++        headers = {"x-api-key": settings["key"], "anthropic-version": "2023-06-01"}
++    elif provider == "gemini":
++        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings['model']}:generateContent?key={settings['key']}"
++        body = {"systemInstruction": {"parts": [{"text": instructions}]},
++                "contents": [{"parts": [{"text": prompt}]}],
++                "generationConfig": {"maxOutputTokens": 3200}}
++        headers = {}
++    else:
++        url = ("https://api.mistral.ai/v1/chat/completions" if provider == "mistral" else
++               f"{settings['base_url']}/chat/completions")
++        body = {"model": settings["model"], "messages": [
++            {"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
++            "max_tokens": 3200}
++        headers = {"Authorization": f"Bearer {settings['key']}"}
++    request = Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
++                      headers={"Content-Type": "application/json", "Accept": "application/json", **headers},
++                      method="POST")
+     try:
+-        with urlopen(request, timeout=45, context=VERIFY_TLS_CONTEXT) as response:
++        with urlopen(request, timeout=60, context=VERIFY_TLS_CONTEXT) as response:
+             result = json.loads(response.read().decode("utf-8"))
+-    except HTTPError as error:
+-        print(f"OpenAI Responses API returned HTTP {error.code}.", file=sys.stderr)
++    except (HTTPError, URLError, TimeoutError) as error:
++        code = error.code if isinstance(error, HTTPError) else "connection"
++        print(f"{provider} text API failed: {code}", file=sys.stderr)
+         raise ApiError(502, "generation_failed", "The story provider could not generate a draft.") from error
+-    except URLError as error:
+-        print(f"OpenAI Responses API connection failed: {error.reason}", file=sys.stderr)
+-        raise ApiError(502, "generation_unavailable", "The story provider is unavailable.") from error
+-
+-    output = result.get("output_text")
+-    if not isinstance(output, str):
+-        output_parts = []
+-        for item in result.get("output", []):
+-            if item.get("type") != "message":
+-                continue
+-            for content in item.get("content", []):
+-                if content.get("type") == "output_text" and isinstance(content.get("text"), str):
+-                    output_parts.append(content["text"])
+-        output = "\n\n".join(output_parts)
++    if provider == "anthropic":
++        output = "\n".join(part.get("text", "") for part in result.get("content", []) if part.get("type") == "text")
++    elif provider == "gemini":
++        output = "\n".join(part.get("text", "") for part in result.get("candidates", [{}])[0].get("content", {}).get("parts", []))
++    else:
++        output = result.get("choices", [{}])[0].get("message", {}).get("content", "")
+     output = output.strip()
+     if len(output) < 40:
+         raise ApiError(502, "empty_generation", "The story provider returned an empty draft.")
+     return output[:18_000], True
+ 
+ 
++
++def generate_speech(text: str, settings: dict[str, str]) -> str | None:
++    """Generate optional MP3 audio; any TTS failure leaves text available for device TTS."""
++    if not settings["key"] or settings["provider"] not in {"openai", "openai-compatible"}:
++        return None
++    body = {"model": settings["tts_model"], "input": text[:18_000],
++            "voice": settings["voice"], "response_format": "mp3"}
++    request = Request(f"{settings['base_url']}/audio/speech",
++                      data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
++                      headers={"Authorization": f"Bearer {settings['key']}",
++                               "Content-Type": "application/json", "Accept": "audio/mpeg"}, method="POST")
++    try:
++        with urlopen(request, timeout=90, context=VERIFY_TLS_CONTEXT) as response:
++            import base64
++            return base64.b64encode(response.read()).decode("ascii")
++    except (HTTPError, URLError, TimeoutError, OSError) as error:
++        print(f"{settings['provider']} TTS unavailable; app will use device speech: {error}", file=sys.stderr)
++        return None
++
+ def create_story(
+     latitude: float,
+     longitude: float,
+     theme: str,
+     duration: int,
+     language: str,
++    settings: dict[str, str],
+ ) -> dict:
+     cache_key, rounded_latitude, rounded_longitude = request_cache_key(
+-        latitude, longitude, theme, duration, language
++        latitude, longitude, theme, duration, language, settings
+     )
+     now = int(time.time())
+     with closing(database_connection()) as connection:
+@@ -325,7 +366,7 @@ def create_story(
+             "No sufficiently detailed nearby Wikipedia source was found for this location.",
+         )
+ 
+-    text, generated = build_story_text(sources, theme, duration, language)
++    text, generated = build_story_text(sources, theme, duration, language, settings)
+     payload = {
+         "title": sources[0]["title"],
+         "text": text,
+@@ -391,7 +432,7 @@ class SillageRequestHandler(BaseHTTPRequestHandler):
+             200,
+             {
+                 "ok": True,
+-                "generationConfigured": bool(OPENAI_API_KEY),
++                "generationConfigured": bool(OPENAI_API_KEY and OPENAI_MODEL),
+                 "sourceProvider": "Wikimedia",
+             },
+         )
+@@ -415,7 +456,9 @@ class SillageRequestHandler(BaseHTTPRequestHandler):
+         try:
+             payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
+             latitude, longitude, theme, duration, language = validate_request(payload)
+-            story = create_story(latitude, longitude, theme, duration, language)
++            settings = provider_settings(payload)
++            story = create_story(latitude, longitude, theme, duration, language, settings)
++            story["audioBase64"] = generate_speech(story["text"], settings)
+             self.send_json(200, story)
+         except (json.JSONDecodeError, UnicodeDecodeError):
+             self.send_json(400, {"error": "invalid_json", "message": "Request body must be valid UTF-8 JSON."})
+diff --git a/package.json b/package.json
+index 09effd0..47c58c7 100644
+--- a/package.json
++++ b/package.json
+@@ -12,7 +12,9 @@
+     "react": "19.3.0",
+     "react-dom": "19.3.0",
+     "react-native": "0.88.1",
+-    "react-native-web": "^0.21.4"
++    "react-native-web": "^0.21.4",
++    "expo-audio": "~58.0.12",
++    "expo-file-system": "~58.0.18"
+   },
+   "devDependencies": {
+     "@types/react": "~19.3.0",

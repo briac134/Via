@@ -22,7 +22,7 @@ from urllib.request import Request, urlopen
 BACKEND_DIR = Path(__file__).resolve().parent
 DATABASE_PATH = Path(os.environ.get("SILLAGE_CACHE_DB", BACKEND_DIR / "sillage-cache.sqlite3"))
 CACHE_TTL_SECONDS = 30 * 24 * 60 * 60
-MAX_REQUEST_BYTES = 4096
+MAX_REQUEST_BYTES = 16_384
 RATE_LIMIT_REQUESTS = 12
 RATE_LIMIT_WINDOW_SECONDS = 60
 ALLOWED_THEMES = {
@@ -58,6 +58,12 @@ load_local_environment()
 API_TOKEN = os.environ.get("SILLAGE_API_TOKEN", "").strip()
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY", "").strip()
 OPENAI_MODEL = os.environ.get("OPENAI_MODEL", "").strip()
+AI_PROVIDER = os.environ.get("SILLAGE_AI_PROVIDER", "openai").strip().lower()
+AI_API_KEY = os.environ.get("SILLAGE_AI_API_KEY", OPENAI_API_KEY).strip()
+AI_MODEL = os.environ.get("SILLAGE_AI_MODEL", OPENAI_MODEL).strip()
+OPENAI_BASE_URL = os.environ.get("OPENAI_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
+OPENAI_TTS_MODEL = os.environ.get("OPENAI_TTS_MODEL", "gpt-4o-mini-tts").strip()
+OPENAI_TTS_VOICE = os.environ.get("OPENAI_TTS_VOICE", "alloy").strip()
 HOST = os.environ.get("SILLAGE_HOST", "0.0.0.0")
 PORT = int(os.environ.get("SILLAGE_PORT", "8787"))
 
@@ -97,13 +103,15 @@ def request_cache_key(
     theme: str,
     duration: int,
     language: str,
+    settings: dict[str, str],
 ) -> tuple[str, float, float]:
     rounded_latitude = round(latitude, 3)
     rounded_longitude = round(longitude, 3)
-    provider = f"openai:{OPENAI_MODEL}" if OPENAI_API_KEY else "source-summary"
+    provider = f"{settings['provider']}:{settings['model']}:{settings['base_url']}"
+    credential_fingerprint = hashlib.sha256(settings["key"].encode("utf-8")).hexdigest()
     identity = (
         f"{rounded_latitude:.3f}|{rounded_longitude:.3f}|"
-        f"{theme}|{duration}|{language}|{provider}"
+        f"{theme}|{duration}|{language}|{provider}|{credential_fingerprint}"
     )
     return hashlib.sha256(identity.encode("utf-8")).hexdigest(), rounded_latitude, rounded_longitude
 
@@ -214,13 +222,32 @@ def fetch_wikipedia_sources(
     return sources
 
 
+def provider_settings(value: dict) -> dict[str, str]:
+    """Resolve per-request testing overrides, otherwise use the server's .env defaults."""
+    provider = str(value.get("aiProvider") or AI_PROVIDER).strip().lower()
+    key = str(value.get("aiApiKey") or AI_API_KEY).strip()
+    model = str(value.get("aiModel") or AI_MODEL).strip()
+    base_url = str(value.get("aiBaseUrl") or OPENAI_BASE_URL).strip().rstrip("/")
+    tts_model = str(value.get("ttsModel") or OPENAI_TTS_MODEL).strip()
+    voice = str(value.get("ttsVoice") or OPENAI_TTS_VOICE).strip()
+    allowed = {"openai", "openai-compatible", "mistral", "anthropic", "gemini"}
+    if provider not in allowed:
+        raise ApiError(400, "invalid_provider", "Unsupported AI provider.")
+    for name, item, maximum in (("model", model, 160), ("voice", voice, 80), ("base URL", base_url, 500)):
+        if len(item) > maximum:
+            raise ApiError(400, "invalid_ai_settings", f"AI {name} is too long.")
+    return {"provider": provider, "key": key, "model": model, "base_url": base_url,
+            "tts_model": tts_model, "voice": voice}
+
+
 def build_story_text(
     sources: list[dict[str, str]],
     theme: str,
     duration: int,
     language: str,
+    settings: dict[str, str],
 ) -> tuple[str, bool]:
-    if not OPENAI_API_KEY:
+    if not settings["key"] or not settings["model"]:
         return sources[0]["extract"][:1800], False
 
     source_material = [
@@ -243,55 +270,68 @@ def build_story_text(
     if language == "en":
         instructions += " Write the narration in English."
 
-    request_body = json.dumps(
-        {
-            "model": OPENAI_MODEL,
-            "instructions": instructions,
-            "input": (
-                f"Thème: {theme}\nDurée visée: {duration} minutes.\n"
-                "Rédige un texte oral adapté au temps indiqué, sans dépasser les faits sourcés.\n"
-                f"Sources:\n{json.dumps(source_material, ensure_ascii=False)}"
-            ),
-            "max_output_tokens": 900 if duration == 5 else 3200,
-            "store": False,
-        },
-        ensure_ascii=False,
-    ).encode("utf-8")
-    request = Request(
-        "https://api.openai.com/v1/responses",
-        data=request_body,
-        headers={
-            "Authorization": f"Bearer {OPENAI_API_KEY}",
-            "Content-Type": "application/json",
-            "Accept": "application/json",
-        },
-        method="POST",
-    )
+    prompt = (f"Thème: {theme}\nDurée visée: {duration} minutes.\n"
+              "Rédige un texte oral adapté au temps indiqué, sans dépasser les faits sourcés.\n"
+              f"Sources:\n{json.dumps(source_material, ensure_ascii=False)}")
+    provider = settings["provider"]
+    if provider == "anthropic":
+        url = "https://api.anthropic.com/v1/messages"
+        body = {"model": settings["model"], "max_tokens": 3200,
+                "system": instructions, "messages": [{"role": "user", "content": prompt}]}
+        headers = {"x-api-key": settings["key"], "anthropic-version": "2023-06-01"}
+    elif provider == "gemini":
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{settings['model']}:generateContent?key={settings['key']}"
+        body = {"systemInstruction": {"parts": [{"text": instructions}]},
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"maxOutputTokens": 3200}}
+        headers = {}
+    else:
+        url = ("https://api.mistral.ai/v1/chat/completions" if provider == "mistral" else
+               f"{settings['base_url']}/chat/completions")
+        body = {"model": settings["model"], "messages": [
+            {"role": "system", "content": instructions}, {"role": "user", "content": prompt}],
+            "max_tokens": 3200}
+        headers = {"Authorization": f"Bearer {settings['key']}"}
+    request = Request(url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                      headers={"Content-Type": "application/json", "Accept": "application/json", **headers},
+                      method="POST")
     try:
-        with urlopen(request, timeout=45, context=VERIFY_TLS_CONTEXT) as response:
+        with urlopen(request, timeout=60, context=VERIFY_TLS_CONTEXT) as response:
             result = json.loads(response.read().decode("utf-8"))
-    except HTTPError as error:
-        print(f"OpenAI Responses API returned HTTP {error.code}.", file=sys.stderr)
+    except (HTTPError, URLError, TimeoutError) as error:
+        code = error.code if isinstance(error, HTTPError) else "connection"
+        print(f"{provider} text API failed: {code}", file=sys.stderr)
         raise ApiError(502, "generation_failed", "The story provider could not generate a draft.") from error
-    except URLError as error:
-        print(f"OpenAI Responses API connection failed: {error.reason}", file=sys.stderr)
-        raise ApiError(502, "generation_unavailable", "The story provider is unavailable.") from error
-
-    output = result.get("output_text")
-    if not isinstance(output, str):
-        output_parts = []
-        for item in result.get("output", []):
-            if item.get("type") != "message":
-                continue
-            for content in item.get("content", []):
-                if content.get("type") == "output_text" and isinstance(content.get("text"), str):
-                    output_parts.append(content["text"])
-        output = "\n\n".join(output_parts)
+    if provider == "anthropic":
+        output = "\n".join(part.get("text", "") for part in result.get("content", []) if part.get("type") == "text")
+    elif provider == "gemini":
+        output = "\n".join(part.get("text", "") for part in result.get("candidates", [{}])[0].get("content", {}).get("parts", []))
+    else:
+        output = result.get("choices", [{}])[0].get("message", {}).get("content", "")
     output = output.strip()
     if len(output) < 40:
         raise ApiError(502, "empty_generation", "The story provider returned an empty draft.")
     return output[:18_000], True
 
+
+
+def generate_speech(text: str, settings: dict[str, str]) -> str | None:
+    """Generate optional MP3 audio; any TTS failure leaves text available for device TTS."""
+    if not settings["key"] or settings["provider"] not in {"openai", "openai-compatible"}:
+        return None
+    body = {"model": settings["tts_model"], "input": text[:18_000],
+            "voice": settings["voice"], "response_format": "mp3"}
+    request = Request(f"{settings['base_url']}/audio/speech",
+                      data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                      headers={"Authorization": f"Bearer {settings['key']}",
+                               "Content-Type": "application/json", "Accept": "audio/mpeg"}, method="POST")
+    try:
+        with urlopen(request, timeout=90, context=VERIFY_TLS_CONTEXT) as response:
+            import base64
+            return base64.b64encode(response.read()).decode("ascii")
+    except (HTTPError, URLError, TimeoutError, OSError) as error:
+        print(f"{settings['provider']} TTS unavailable; app will use device speech: {error}", file=sys.stderr)
+        return None
 
 def create_story(
     latitude: float,
@@ -299,9 +339,10 @@ def create_story(
     theme: str,
     duration: int,
     language: str,
+    settings: dict[str, str],
 ) -> dict:
     cache_key, rounded_latitude, rounded_longitude = request_cache_key(
-        latitude, longitude, theme, duration, language
+        latitude, longitude, theme, duration, language, settings
     )
     now = int(time.time())
     with closing(database_connection()) as connection:
@@ -325,7 +366,7 @@ def create_story(
             "No sufficiently detailed nearby Wikipedia source was found for this location.",
         )
 
-    text, generated = build_story_text(sources, theme, duration, language)
+    text, generated = build_story_text(sources, theme, duration, language, settings)
     payload = {
         "title": sources[0]["title"],
         "text": text,
@@ -391,7 +432,7 @@ class SillageRequestHandler(BaseHTTPRequestHandler):
             200,
             {
                 "ok": True,
-                "generationConfigured": bool(OPENAI_API_KEY),
+                "generationConfigured": bool(OPENAI_API_KEY and OPENAI_MODEL),
                 "sourceProvider": "Wikimedia",
             },
         )
@@ -415,7 +456,9 @@ class SillageRequestHandler(BaseHTTPRequestHandler):
         try:
             payload = json.loads(self.rfile.read(content_length).decode("utf-8"))
             latitude, longitude, theme, duration, language = validate_request(payload)
-            story = create_story(latitude, longitude, theme, duration, language)
+            settings = provider_settings(payload)
+            story = create_story(latitude, longitude, theme, duration, language, settings)
+            story["audioBase64"] = generate_speech(story["text"], settings)
             self.send_json(200, story)
         except (json.JSONDecodeError, UnicodeDecodeError):
             self.send_json(400, {"error": "invalid_json", "message": "Request body must be valid UTF-8 JSON."})
