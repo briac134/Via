@@ -1,0 +1,15 @@
+{
+  "cli": {
+    "version": ">= 27.10.0",
+    "appVersionSource": "local"
+  },
+  "build": {
+    "preview": {
+      "credentialsSource": "local",
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      }
+    }
+  }
+}

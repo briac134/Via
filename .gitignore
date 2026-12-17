@@ -2,6 +2,11 @@
 
 # dependencies
 node_modules/
+credentials.json
+*.apk
+backend/.env.local
+backend/*.sqlite3
+backend/*.sqlite3-*
 
 # Expo
 .expo/
